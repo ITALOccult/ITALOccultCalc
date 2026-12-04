@@ -7,6 +7,7 @@
 #include <astdyn/time/TimeScale.hpp>
 #include <iostream>
 #include <iomanip>
+#include <fstream>
 #include "ioccultcalc/types.h"
 
 namespace {

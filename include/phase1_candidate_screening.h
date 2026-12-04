@@ -5,11 +5,12 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <vector>
 #include <string>
-#include "astdyn_wrapper.h" // Necessario per i tipi di AstDyn
-#include "ioc_gaialib/types.h" // Per GaiaStar e CelestialPoint
+#include "ioccultcalc/orbital_elements.h" // AstDynEquinoctialElements
+#include "ioc_gaialib/types.h"            // GaiaStar, CelestialPoint
 
 namespace ioc { namespace gaia { class UnifiedGaiaCatalog; } }
 

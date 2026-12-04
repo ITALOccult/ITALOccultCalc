@@ -292,14 +292,13 @@ target_link_libraries(calc_occultation_13477 ioccultcalc)
 add_executable(calc_occultation_138716 calc_occultation_138716.cpp)
 target_link_libraries(calc_occultation_138716 ioccultcalc)
 
-add_executable(diagnose_catalog ../diagnose_catalog.cpp)
-target_link_libraries(diagnose_catalog ioccultcalc)
-
-add_executable(check_asteroid_pos ../check_asteroid_pos.cpp)
-target_link_libraries(check_asteroid_pos ioccultcalc)
-
-add_executable(jpl_comparison ../jpl_comparison.cpp)
-target_link_libraries(jpl_comparison ioccultcalc)
+# diagnose_catalog, check_asteroid_pos, jpl_comparison: sources not present (archived)
+# add_executable(diagnose_catalog ../diagnose_catalog.cpp)
+# target_link_libraries(diagnose_catalog ioccultcalc)
+# add_executable(check_asteroid_pos ../check_asteroid_pos.cpp)
+# target_link_libraries(check_asteroid_pos ioccultcalc)
+# add_executable(jpl_comparison ../jpl_comparison.cpp)
+# target_link_libraries(jpl_comparison ioccultcalc)
 
 add_executable(example_astdyn_fitting example_astdyn_fitting.cpp)
 target_link_libraries(example_astdyn_fitting ioccultcalc)

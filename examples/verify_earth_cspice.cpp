@@ -4,6 +4,7 @@
 #include <cmath>
 #include "astdyn/ephemeris/DE441Provider.hpp"
 #include "astdyn/core/Constants.hpp"
+#include "astdyn/time/epoch.hpp"
 
 extern "C" {
 #include "SpiceUsr.h"
@@ -36,13 +37,13 @@ int main(int argc, char** argv) {
     std::cout << "           ET  " << et << " (seconds past J2000)\n\n";
 
     // 4. Get AstDyn Position (Earth relative to ???)
-    // DE441Provider::getPosition returns vector directly
-    Eigen::Vector3d pos_astdyn_earth = provider.getPosition(
-        astdyn::ephemeris::CelestialBody::EARTH, jd_test);
+    // DE441Provider::getPosition returns typed Vector3 [m]; convert to Eigen and then to km for comparison
+    auto epoch = astdyn::time::EpochTDB::from_jd(jd_test);
+    auto pos_earth_vec = provider.getPosition(astdyn::ephemeris::CelestialBody::EARTH, epoch);
+    Eigen::Vector3d pos_astdyn_earth(pos_earth_vec.x_si() / 1000.0, pos_earth_vec.y_si() / 1000.0, pos_earth_vec.z_si() / 1000.0); // m -> km
 
-    // Get Sun Position from AstDyn (to check if provider is Barycentric)
-    Eigen::Vector3d pos_astdyn_sun = provider.getPosition(
-        astdyn::ephemeris::CelestialBody::SUN, jd_test);
+    auto pos_sun_vec = provider.getPosition(astdyn::ephemeris::CelestialBody::SUN, epoch);
+    Eigen::Vector3d pos_astdyn_sun(pos_sun_vec.x_si() / 1000.0, pos_sun_vec.y_si() / 1000.0, pos_sun_vec.z_si() / 1000.0); // m -> km
     
     std::cout << "AstDyn Raw Earth: [" << pos_astdyn_earth.transpose() << "] (Norm: " << pos_astdyn_earth.norm() << ")\n";
     std::cout << "AstDyn Raw Sun:   [" << pos_astdyn_sun.transpose() << "] (Norm: " << pos_astdyn_sun.norm() << ")\n";

@@ -15,6 +15,8 @@
 #include <iostream>
 #include <iomanip>
 #include <cmath>
+#include <utility>
+#include <vector>
 
 using namespace ioccultcalc;
 

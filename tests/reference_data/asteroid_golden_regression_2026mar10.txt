@@ -1,0 +1,12 @@
+# Regressione 433 Eros: stato propagato al JD 2461109.5 (2026-Mar-10 00:00 TDB)
+# Generato dalla nostra propagazione (orbit_propagator, elementi in asteroid_elements_2026mar10.txt).
+# Frame: EQUATORIALE (ICRF J2000) — elementsToState converte Eclittico→Equatoriale prima di integrare.
+# Usato quando jpl_horizons_asteroid_2026mar10.txt non è compilato.
+#
+JD = 2461109.5
+X = 0.332992
+Y = -1.514267
+Z = -0.800139
+VX = 0.011489
+VY = -0.000004
+VZ = 0.002068

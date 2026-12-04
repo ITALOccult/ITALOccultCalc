@@ -8,9 +8,10 @@
 #include <memory>
 #include <vector>
 #include "phase1_candidate_screening.h" // Per CandidateStar
-#include "astdyn_wrapper.h"
+#include "ioccultcalc/geocentric_state_provider.h"
 
 namespace ioccultcalc {
+class AstDynWrapper; // forward decl (setAstDynWrapper is no-op; implementation uses Phase2AstDynAdapter)
 
 struct ShadowPoint {
     double mjd_tdb;

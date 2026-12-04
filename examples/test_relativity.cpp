@@ -7,6 +7,7 @@
  */
 
 #include "ioccultcalc/force_model.h"
+#include <algorithm>
 #include <iostream>
 #include <iomanip>
 #include <cmath>

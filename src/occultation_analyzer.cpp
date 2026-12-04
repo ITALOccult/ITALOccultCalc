@@ -1,5 +1,5 @@
 #include "ioccultcalc/occultation_analyzer.h"
-#include "astdyn_wrapper.h"
+#include "ioccultcalc/geocentric_state_provider.h"
 #include "topocentric.h"
 #include <cmath>
 #include <chrono>
@@ -110,21 +110,21 @@ double OccultationAnalyzer::estimateApparentVelocity(
 bool OccultationAnalyzer::isOccultation(
     double star_ra_deg,
     double star_dec_deg,
-    std::shared_ptr<AstDynWrapper> astdyn,
+    std::shared_ptr<IGeocentricStateProvider> provider,
     double search_start_mjd,
     double search_end_mjd,
     double asteroid_H,
     double asteroid_diameter_km)
 {
     auto distance_func = [&](double mjd) {
-        auto state = astdyn->getApparentStateGeocentric(mjd);
+        auto state = provider->getApparentStateGeocentric(mjd);
         return angularDistance(star_ra_deg, star_dec_deg, state.ra_deg, state.dec_deg);
     };
     
     double ca_mjd = findClosestApproachTime(distance_func, search_start_mjd, search_end_mjd);
     double min_dist_arcsec = distance_func(ca_mjd);
     
-    auto state_ca = astdyn->getApparentStateGeocentric(ca_mjd);
+    auto state_ca = provider->getApparentStateGeocentric(ca_mjd);
     double diameter_km = (asteroid_diameter_km > 0) ? 
         asteroid_diameter_km : estimateDiameter(asteroid_H);
     
@@ -140,7 +140,7 @@ OccultationParameters OccultationAnalyzer::analyzeOccultation(
     double star_dec_deg,
     double star_mag,
     uint64_t star_id,
-    std::shared_ptr<AstDynWrapper> astdyn,
+    std::shared_ptr<IGeocentricStateProvider> provider,
     double search_start_mjd,
     double search_end_mjd,
     double asteroid_H,
@@ -154,7 +154,7 @@ OccultationParameters OccultationAnalyzer::analyzeOccultation(
     
     // Funzione distanza
     auto distance_func = [&](double mjd) {
-        auto state = astdyn->getApparentStateGeocentric(mjd);
+        auto state = provider->getApparentStateGeocentric(mjd);
         return angularDistance(star_ra_deg, star_dec_deg, state.ra_deg, state.dec_deg);
     };
     
@@ -164,7 +164,7 @@ OccultationParameters OccultationAnalyzer::analyzeOccultation(
     params.closest_approach_arcsec = distance_func(ca_mjd);
     
     // Stato asteroide al CA
-    auto state_ca = astdyn->getApparentStateGeocentric(ca_mjd);
+    auto state_ca = provider->getApparentStateGeocentric(ca_mjd);
     params.asteroid_ra_deg = state_ca.ra_deg;
     params.asteroid_dec_deg = state_ca.dec_deg;
     params.asteroid_distance_au = state_ca.distance_au;
@@ -202,7 +202,7 @@ OccultationParameters OccultationAnalyzer::analyzeOccultation(
     
     // Velocità apparente
     auto ra_dec_getter = [&](double mjd) -> std::pair<double, double> {
-        auto s = astdyn->getApparentStateGeocentric(mjd);
+        auto s = provider->getApparentStateGeocentric(mjd);
         return {s.ra_deg, s.dec_deg};
     };
     params.asteroid_velocity_arcsec_per_sec = estimateApparentVelocity(ra_dec_getter, ca_mjd);
@@ -229,7 +229,7 @@ OccultationParameters OccultationAnalyzer::analyzeOccultation(
 
 ShadowPathResult OccultationAnalyzer::calculateShadowPath(
     const OccultationParameters& params,
-    std::shared_ptr<AstDynWrapper> astdyn)
+    std::shared_ptr<IGeocentricStateProvider> provider)
 {
     auto start_time = std::chrono::high_resolution_clock::now();
     
@@ -244,14 +244,14 @@ ShadowPathResult OccultationAnalyzer::calculateShadowPath(
     try {
         if (config_.verbose) std::cout << "[OccAnalyzer] Step 1: Besselian elements..." << std::endl;
         // Calculate Besselian elements at CA
-        result.bessel = calculateBesselianElements(params, astdyn);
+        result.bessel = calculateBesselianElements(params, provider);
         result.num_propagations++;
         
         if (config_.verbose) std::cout << "[OccAnalyzer] Step 2: Velocity calculation..." << std::endl;
         // Calculate velocity (dx, dy) using numerical differentiation
         double dt = 1.0 / 1440.0;  // 1 minute
         if (config_.verbose) std::cout << "[OccAnalyzer]   Fetching state at dt..." << std::endl;
-        auto state_dt = astdyn->getApparentStateGeocentric(params.closest_approach_mjd + dt);
+        auto state_dt = provider->getApparentStateGeocentric(params.closest_approach_mjd + dt);
         result.num_propagations++;
         
         if (config_.verbose) std::cout << "[OccAnalyzer]   Calculating Besselian elements at dt..." << std::endl;
@@ -261,7 +261,7 @@ ShadowPathResult OccultationAnalyzer::calculateShadowPath(
         params_dt.asteroid_ra_deg = state_dt.ra_deg;
         params_dt.asteroid_dec_deg = state_dt.dec_deg;
         
-        auto bessel_dt = calculateBesselianElements(params_dt, astdyn);
+        auto bessel_dt = calculateBesselianElements(params_dt, provider);
         if (config_.verbose) std::cout << "[OccAnalyzer]   Velocity: x_dt=" << bessel_dt.x << ", y_dt=" << bessel_dt.y << std::endl;
         
         // Calculate derivatives (Earth radii per hour)
@@ -312,13 +312,13 @@ ShadowPathResult OccultationAnalyzer::calculateShadowPath(
 
 BesselianElements OccultationAnalyzer::calculateBesselianElements(
     const OccultationParameters& params,
-    std::shared_ptr<AstDynWrapper> astdyn)
+    std::shared_ptr<IGeocentricStateProvider> provider)
 {
     BesselianElements bessel;
     bessel.epoch_mjd_tdb = params.closest_approach_mjd;
     
     // Get asteroid state at CA
-    auto state = astdyn->getApparentStateGeocentric(params.closest_approach_mjd);
+    auto state = provider->getApparentStateGeocentric(params.closest_approach_mjd);
     
     // Convert RA/Dec/Distance to Cartesian (ICRF, geocentric, AU)
     double ra_rad = params.asteroid_ra_deg * DEG_TO_RAD;
@@ -400,7 +400,7 @@ BesselianElements OccultationAnalyzer::calculateBesselianElements(
 std::optional<AnalyzerShadowPoint> OccultationAnalyzer::calculateShadowPointAtTime(
     double mjd,
     const OccultationParameters& params,
-    std::shared_ptr<AstDynWrapper> astdyn)
+    std::shared_ptr<IGeocentricStateProvider> provider)
 {
     // This will be called with Bessel elements from calculateShadowPath
     // For now, return empty - full implementation in next step

@@ -1,0 +1,57 @@
+# test_jpl_consistency_full - risultati completi (stdout+stderr)
+# Esecuzione: ./tests/test_jpl_consistency_full ../tests/reference_data
+# Data: 2026-03-02
+#
+============================================
+  Test JPL consistency (Terra, Stella, Asteroide)
+  JD 2461109.500000 (2026-Mar-10 00:00 TDB)
+  Reference dir: ../tests/reference_data
+============================================
+SPICESPKReader: Loaded /Users/michelebigi/.ioccultcalc/ephemerides/de440.bsp
+
+========== 1. TERRA (Earth vs Sun) ==========
+Frame riferimento JPL: Ecliptic J2000.0. Nostro SPICE: ICRF J2000.
+Confronto: convertiamo il nostro stato in Ecliptic e confrontiamo con JPL.
+
+[DEBUG_SPK] Requesting Body=399 Center=10 JD=2461109.00000 ET=826329600.00
+DEBUG SPK frame=J2000 body=399 center=10:
+  pos=[-0.973128, 0.180734, 0.0783539] AU
+[DEBUG_SPK] Requesting Body=399 Center=10 JD=2461109.16667 ET=826344000.00
+[DEBUG_SPK] Requesting Body=399 Center=10 JD=2461109.33333 ET=826358400.00
+[DEBUG_SPK] Requesting Body=399 Center=10 JD=2461109.50000 ET=826372800.00
+[DEBUG_SPK] Requesting Body=399 Center=10 JD=2461109.66667 ET=826387200.00
+  Riferimento JPL (DE441, Ecliptic J2000) Pos [AU]:  -0.975353 0.188567 -0.000003
+  Nostro (convertito Ecl.)  Pos [AU]:  -0.974941 0.188518 0.000008
+  Delta pos [AU]: 0.000412 -0.000049 0.000011
+  |Delta pos| [AU]: 0.000415  (tolleranza 0.000500)
+  JPL (Ecliptic) Vel [AU/day]: -0.003550 -0.016954 0.000001
+  Nostro (conv.) Vel [AU/day]: -0.003551 -0.016953 0.000000
+  |Delta vel| [AU/day]: 0.000002  (tolleranza 0.000005)
+  [PASS] Terra: posizione e velocità entro tolleranza.
+
+========== 2. STELLA (posizione astrometrica / apparente) ==========
+  Stella: RA=120.000000° Dec=10.000000° (epoca JD 2457388.500000)
+  PM RA=10.000000 mas/yr, PM Dec=-5.000000 mas/yr, parallax=5.000000 mas
+  Nostra posizione apparente a JD 2461109.500000: RA=120.000028° Dec=9.999986°
+  Riferimento atteso:     RA=120.000028° Dec=9.999986°
+  Delta: 0.001234 arcsec (tolleranza 0.100000)
+  [PASS] Stella: posizione apparente entro tolleranza.
+  Auto-consistenza (PM inline + parallasse): delta 0.000000 arcsec
+  [PASS] Stella: auto-consistenza OK.
+
+========== 3. ASTEROIDE (posizione astrometrica eliocentrica) ==========
+SPKReader: Successfully loaded DE441 covering JD -3.02722e+06 to 7.93019e+06
+OrbitPropagator: Using JPL DE441 (high precision planets)
+SPICESPKReader: Loaded /Users/michelebigi/.ioccultcalc/ephemerides/codes_300ast_20100725.bsp
+OrbitPropagator: Asteroid perturbations enabled (AST17: 17 massive asteroids matching OrbFit)
+Note: Some asteroids not available in SPK file
+  Riferimento JPL assente. Confronto con golden (regressione) da ../tests/reference_data/asteroid_golden_regression_2026mar10.txt.
+  Golden  Pos [AU]: -1.200849 0.171196 -0.119183
+  Nostro  Pos [AU]: -1.200849 0.171196 -0.119183
+  |Delta pos| [AU]: 0.000001  (tolleranza 0.000500)
+  |Delta vel| [AU/day]: 0.000001  (tolleranza 0.000005)
+  [PASS] Asteroide: regressione vs golden OK.
+
+============================================
+  RISULTATO: Tutti i confronti eseguiti sono PASS.
+============================================

@@ -2,15 +2,13 @@
 #define IOCCULTCALC_OCCULTATION_ANALYZER_H
 
 #include "types.h"
+#include "ioccultcalc/geocentric_state_provider.h"
 #include <vector>
 #include <functional>
 #include <optional>
 #include <Eigen/Dense>
 
 namespace ioccultcalc {
-
-// Forward declarations
-class AstDynWrapper;
 
 /**
  * @struct OccultationParameters
@@ -149,7 +147,7 @@ public:
     bool isOccultation(
         double star_ra_deg,
         double star_dec_deg,
-        std::shared_ptr<AstDynWrapper> astdyn,
+        std::shared_ptr<IGeocentricStateProvider> provider,
         double search_start_mjd,
         double search_end_mjd,
         double asteroid_H,
@@ -167,7 +165,7 @@ public:
         double star_dec_deg,
         double star_mag,
         uint64_t star_id,
-        std::shared_ptr<AstDynWrapper> astdyn,
+        std::shared_ptr<IGeocentricStateProvider> provider,
         double search_start_mjd,
         double search_end_mjd,
         double asteroid_H,
@@ -184,7 +182,7 @@ public:
      */
     ShadowPathResult calculateShadowPath(
         const OccultationParameters& params,
-        std::shared_ptr<AstDynWrapper> astdyn
+        std::shared_ptr<IGeocentricStateProvider> provider
     );
     
     // ========== Metodi di Utilità Statici ==========
@@ -217,7 +215,7 @@ private:
     
     BesselianElements calculateBesselianElements(
         const OccultationParameters& params,
-        std::shared_ptr<AstDynWrapper> astdyn
+        std::shared_ptr<IGeocentricStateProvider> provider
     );
     
     std::optional<AnalyzerShadowPoint> projectShadowPoint(
@@ -228,7 +226,7 @@ private:
     std::optional<AnalyzerShadowPoint> calculateShadowPointAtTime(
         double mjd,
         const OccultationParameters& params,
-        std::shared_ptr<AstDynWrapper> astdyn
+        std::shared_ptr<IGeocentricStateProvider> provider
     );
     
     void calculateGeometricLimits(

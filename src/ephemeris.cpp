@@ -19,34 +19,32 @@ namespace AstEphemeris = astdyn::ephemeris;
 namespace ac = astdyn::constants;
 namespace at = astdyn::time;
 
-// Bridge provider
+// Bridge provider: implements AstDyn EphemerisProvider (position/velocity in SI: m, m/s)
 class SpiceEphemerisProvider : public astdyn::ephemeris::EphemerisProvider {
 public:
+    using CelestialBody = astdyn::ephemeris::CelestialBody;
+    using EpochTDB = astdyn::time::EpochTDB;
+
     SpiceEphemerisProvider(std::shared_ptr<ISPReader> reader) : reader_(reader) {}
-    static int toNaif(astdyn::ephemeris::CelestialBody body) {
+    static int toNaif(CelestialBody body) {
         switch (body) {
-            case astdyn::ephemeris::CelestialBody::SUN:     return 10;
-            case astdyn::ephemeris::CelestialBody::EARTH:   return 399;
-            case astdyn::ephemeris::CelestialBody::MOON:    return 301;
-            default: return (int)body; // Simplistic fallback
+            case CelestialBody::SUN:   return 10;
+            case CelestialBody::EARTH: return 399;
+            case CelestialBody::MOON:  return 301;
+            default: return static_cast<int>(body);
         }
     }
-    
-    Eigen::Vector3d getPosition(astdyn::ephemeris::CelestialBody body, double jd_tdb) override {
-        if (!reader_) return Eigen::Vector3d::Zero();
-        Vector3D pos = reader_->getPosition(toNaif(body), jd_tdb, 10);
-        return Eigen::Vector3d(pos.x, pos.y, pos.z);
+
+    astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Distance> getPosition(CelestialBody body, EpochTDB t) override {
+        if (!reader_) return astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Distance>::from_si(0, 0, 0);
+        Vector3D pos = reader_->getPosition(toNaif(body), t.jd(), 10);
+        return astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Distance>::from_si(pos.x * 1000.0, pos.y * 1000.0, pos.z * 1000.0);
     }
-    Eigen::Vector3d getVelocity(astdyn::ephemeris::CelestialBody body, double jd_tdb) override {
-        if (!reader_) return Eigen::Vector3d::Zero();
-        auto state = reader_->getState(toNaif(body), jd_tdb, 10);
-        // Conversione: km/s → AU/day
-        constexpr double KMS_TO_AUD = 86400.0 / 149597870.7;
-        return Eigen::Vector3d(
-            state.second.x * KMS_TO_AUD,
-            state.second.y * KMS_TO_AUD,
-            state.second.z * KMS_TO_AUD
-        );
+    astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Velocity> getVelocity(CelestialBody body, EpochTDB t) override {
+        if (!reader_) return astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Velocity>::from_si(0, 0, 0);
+        auto state = reader_->getState(toNaif(body), t.jd(), 10);
+        return astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Velocity>::from_si(
+            state.second.x * 1000.0, state.second.y * 1000.0, state.second.z * 1000.0);
     }
 
     std::string getName() const override { return "SPICE (Bridge)"; }
@@ -103,38 +101,21 @@ Vector3D Ephemeris::getEarthPosition(const JulianDate& jd) {
     }
     
     // Fallback a PlanetaryEphemeris
-    auto posEigen = AstEphemeris::PlanetaryEphemeris::getPosition(
-        AstEphemeris::CelestialBody::EARTH, jd.jd);
-    return Vector3D(posEigen.x(), posEigen.y(), posEigen.z());
+    auto t_tdb = at::EpochTDB::from_jd(jd.jd);
+    auto pos = AstEphemeris::PlanetaryEphemeris::getPosition(AstEphemeris::CelestialBody::EARTH, t_tdb);
+    return Vector3D(pos.x_si() * 0.001, pos.y_si() * 0.001, pos.z_si() * 0.001); // m -> km
 }
 
 Vector3D Ephemeris::getEarthVelocity(const JulianDate& jd) {
     // Usa SPICE globale se disponibile
     if (g_spiceReader && g_spiceReader->isLoaded()) {
         auto state = g_spiceReader->getState(399, jd.jd, 10);
-        // km/s → AU/day
-        constexpr double KMS_TO_AUD = 86400.0 / 149597870.7;
-        return Vector3D(
-            state.second.x ,
-            state.second.y ,
-            state.second.z 
-        );
-        // Fallback a PlanetaryEphemeris (restituisce AU/day, converti a km/s)
-    auto velEigen = AstEphemeris::PlanetaryEphemeris::getVelocity(
-        AstEphemeris::CelestialBody::EARTH, jd.jd);
-    // AU/day → km/s
-    constexpr double AUD_TO_KMS = 149597870.7 / 86400.0;
-    return Vector3D(
-        velEigen.x() * AUD_TO_KMS,
-        velEigen.y() * AUD_TO_KMS,
-        velEigen.z() * AUD_TO_KMS
-    );
+        return Vector3D(state.second.x, state.second.y, state.second.z); // km/s
     }
-    
-    // Fallback a PlanetaryEphemeris
-    auto velEigen = AstEphemeris::PlanetaryEphemeris::getVelocity(
-        AstEphemeris::CelestialBody::EARTH, jd.jd);
-    return Vector3D(velEigen.x(), velEigen.y(), velEigen.z());
+    // Fallback a PlanetaryEphemeris (SI m/s -> km/s)
+    auto t_tdb = at::EpochTDB::from_jd(jd.jd);
+    auto vel = AstEphemeris::PlanetaryEphemeris::getVelocity(AstEphemeris::CelestialBody::EARTH, t_tdb);
+    return Vector3D(vel.x_si() * 0.001, vel.y_si() * 0.001, vel.z_si() * 0.001); // m/s -> km/s
 }
 
 

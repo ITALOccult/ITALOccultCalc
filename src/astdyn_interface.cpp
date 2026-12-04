@@ -1,8 +1,12 @@
 #include "ioccultcalc/astdyn_interface.h"
-#include "astdyn/ephemeris/AsteroidFitter.hpp"
+#include "astdyn/api/OrbitFitAPI.hpp"
+#include "astdyn/observations/RWOReader.hpp"
 #include "astdyn/coordinates/ReferenceFrame.hpp"
 #include "astdyn/propagation/OrbitalElements.hpp"
-#include "astdyn/propagation/HighPrecisionPropagator.hpp"
+#include "astdyn/propagation/Propagator.hpp"
+#include "astdyn/propagation/Integrator.hpp"
+#include "astdyn/ephemeris/PlanetaryEphemeris.hpp"
+#include "astdyn/ephemeris/DE441Provider.hpp"
 #include "astdyn/core/Constants.hpp"
 #include "astdyn/core/Types.hpp"
 #include "astdyn/time/TimeScale.hpp"
@@ -58,7 +62,7 @@ std::optional<AstDySElements> AstDySElements::tryFromFile(const std::string& fil
         out.omega = kep.argument_perihelion * ac::RAD_TO_DEG;
         out.Omega = kep.longitude_ascending_node * ac::RAD_TO_DEG;
         out.M = kep.mean_anomaly * ac::RAD_TO_DEG;
-        out.epoch_mjd = equ.epoch_mjd_tdb;
+        out.epoch_mjd = equ.epoch.mjd();
         out.has_covariance = false;
         return out;
     } catch (const std::exception&) {
@@ -95,11 +99,11 @@ std::optional<std::vector<RWOObservation>> RWOObservation::tryFromFile(const std
         for (const auto& o : internal_obs) {
             RWOObservation r;
             r.designation = o.object_designation;
-            r.mjd_utc = o.mjd_utc;
-            r.ra_deg = o.ra * ac::RAD_TO_DEG;
-            r.dec_deg = o.dec * ac::RAD_TO_DEG;
-            r.ra_sigma_arcsec = o.sigma_ra * ac::RAD_TO_ARCSEC;
-            r.dec_sigma_arcsec = o.sigma_dec * ac::RAD_TO_ARCSEC;
+            r.mjd_utc = o.time.mjd();
+            r.ra_deg = o.ra.to_deg();
+            r.dec_deg = o.dec.to_deg();
+            r.ra_sigma_arcsec = o.sigma_ra.to_arcsec();
+            r.dec_sigma_arcsec = o.sigma_dec.to_arcsec();
             r.obs_code = o.observatory_code;
             r.magnitude = o.magnitude.value_or(0.0);
             out.push_back(r);
@@ -137,6 +141,9 @@ std::string OrbitFitResult::toReport() const {
 // AstDynPropagator Implementation
 // ============================================================================
 
+namespace pe = astdyn::physics;
+namespace pc = astdyn::core;
+
 class AstDynPropagator::Impl {
 public:
     double tolerance;
@@ -144,7 +151,8 @@ public:
     bool useAsteroids = true;
     bool useRelativity = true;
     std::string de441_path;
-    mutable std::unique_ptr<astdyn::propagation::HighPrecisionPropagator> hpp;
+    mutable std::shared_ptr<astdyn::ephemeris::PlanetaryEphemeris> ephemeris_;
+    mutable std::unique_ptr<astdyn::propagation::Propagator> propagator_;
 
     explicit Impl(double tol) : tolerance(tol) {
         discoverDe441Path();
@@ -169,21 +177,20 @@ public:
         de441_path.clear();
     }
 
-    astdyn::propagation::HighPrecisionPropagator& getPropagator() {
-        if (!hpp) {
-            astdyn::propagation::HighPrecisionPropagator::Config config;
-            config.de441_path = de441_path;
-            config.tolerance = tolerance;
-            config.perturbations_planets = usePlanets;
-            config.perturbations_asteroids = useAsteroids;
-            config.relativity = useRelativity;
-            config.step_size = 0.5;
-            hpp = std::make_unique<astdyn::propagation::HighPrecisionPropagator>(config);
-        }
-        return *hpp;
+    void ensurePropagator() {
+        if (propagator_) return;
+        auto provider = std::make_shared<astdyn::ephemeris::DE441Provider>(de441_path.empty() ? "" : de441_path);
+        astdyn::ephemeris::PlanetaryEphemeris::setProvider(provider);
+        ephemeris_ = std::make_shared<astdyn::ephemeris::PlanetaryEphemeris>();
+        astdyn::propagation::PropagatorSettings settings;
+        settings.include_planets = usePlanets;
+        settings.include_relativity = useRelativity;
+        settings.include_asteroids = useAsteroids;
+        auto integrator = std::make_shared<astdyn::propagation::RKF78Integrator>(0.5, tolerance, 1e-6, 2.0);
+        propagator_ = std::make_unique<astdyn::propagation::Propagator>(integrator, ephemeris_, settings);
     }
 
-    void invalidatePropagator() { hpp.reset(); }
+    void invalidatePropagator() { propagator_.reset(); }
 };
 
 AstDynPropagator::AstDynPropagator(double tolerance)
@@ -210,13 +217,28 @@ void AstDynPropagator::useRelativisticCorrections(bool enable) {
 
 std::optional<AstDySElements> AstDynPropagator::propagate(const AstDySElements& elements, double target_mjd) {
     try {
+        pimpl_->ensurePropagator();
         astdyn::propagation::KeplerianElements kep = toAstDynKeplerian(elements);
-        astdyn::propagation::HighPrecisionPropagator& hpp = pimpl_->getPropagator();
-        astdyn::propagation::CartesianElements cart =
-            hpp.propagate_cartesian(kep, target_mjd,
-                                    astdyn::propagation::HighPrecisionPropagator::InputFrame::ECLIPTIC);
-        astdyn::propagation::KeplerianElements kep_target =
-            astdyn::propagation::cartesian_to_keplerian(cart);
+        auto typed_init = pe::KeplerianStateTyped<pc::ECLIPJ2000>::from_traditional(
+            kep.epoch,
+            kep.semi_major_axis, kep.eccentricity,
+            kep.inclination * ac::RAD_TO_DEG,
+            kep.longitude_ascending_node * ac::RAD_TO_DEG,
+            kep.argument_perihelion * ac::RAD_TO_DEG,
+            kep.mean_anomaly * ac::RAD_TO_DEG,
+            pe::GravitationalParameter::sun()
+        );
+        auto target_epoch = astdyn::time::EpochTDB::from_mjd(target_mjd);
+        auto typed_final = pimpl_->propagator_->propagate_keplerian<pc::ECLIPJ2000>(typed_init, target_epoch);
+        astdyn::propagation::KeplerianElements kep_target;
+        kep_target.epoch = typed_final.epoch;
+        kep_target.semi_major_axis = typed_final.a.to_au();
+        kep_target.eccentricity = typed_final.e;
+        kep_target.inclination = typed_final.i.to_rad();
+        kep_target.longitude_ascending_node = typed_final.node.to_rad();
+        kep_target.argument_perihelion = typed_final.omega.to_rad();
+        kep_target.mean_anomaly = typed_final.M.to_rad();
+        kep_target.gravitational_parameter = ac::GMS;
         return fromAstDynKeplerian(kep_target, elements.name);
     } catch (const std::exception&) {
         return std::nullopt;
@@ -255,7 +277,7 @@ namespace propagation = astdyn::propagation;
 
 static propagation::KeplerianElements toAstDynKeplerian(const AstDySElements& el) {
     propagation::KeplerianElements kep;
-    kep.epoch_mjd_tdb = el.epoch_mjd;
+    kep.epoch = astdyn::time::EpochTDB::from_mjd(el.epoch_mjd);
     kep.semi_major_axis = el.a;
     kep.eccentricity = el.e;
     kep.inclination = el.i * ac::DEG_TO_RAD;
@@ -269,7 +291,7 @@ static propagation::KeplerianElements toAstDynKeplerian(const AstDySElements& el
 static AstDySElements fromAstDynKeplerian(const propagation::KeplerianElements& kep, const std::string& name) {
     AstDySElements el;
     el.name = name;
-    el.epoch_mjd = kep.epoch_mjd_tdb;
+    el.epoch_mjd = kep.epoch.mjd();
     el.a = kep.semi_major_axis;
     el.e = kep.eccentricity;
     el.i = kep.inclination * ac::RAD_TO_DEG;
@@ -283,21 +305,22 @@ static Cartesian keplerianToCartesianElem(const AstDySElements& el) {
     propagation::KeplerianElements kep = toAstDynKeplerian(el);
     propagation::CartesianElements cart = propagation::keplerian_to_cartesian(kep);
     Cartesian c;
-    c.x = cart.position(0);
-    c.y = cart.position(1);
-    c.z = cart.position(2);
-    c.vx = cart.velocity(0);
-    c.vy = cart.velocity(1);
-    c.vz = cart.velocity(2);
+    c.x = cart.position.x_si();
+    c.y = cart.position.y_si();
+    c.z = cart.position.z_si();
+    c.vx = cart.velocity.x_si();
+    c.vy = cart.velocity.y_si();
+    c.vz = cart.velocity.z_si();
     return c;
 }
 
-static AstDySElements cartesianToKeplerianElem(const Cartesian& c, astdyn::MJD epoch, const std::string& name) {
+static AstDySElements cartesianToKeplerianElem(const Cartesian& c, double epoch_mjd, const std::string& name) {
     propagation::CartesianElements cart;
-    cart.epoch_mjd_tdb = epoch;
-    cart.position << c.x, c.y, c.z;
-    cart.velocity << c.vx, c.vy, c.vz;
-    cart.gravitational_parameter = ac::GMS;
+    cart.epoch = astdyn::time::EpochTDB::from_mjd(epoch_mjd);
+    cart.position = astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Distance>::from_si(c.x, c.y, c.z);
+    cart.velocity = astdyn::math::Vector3<astdyn::core::GCRF, astdyn::physics::Velocity>::from_si(c.vx, c.vy, c.vz);
+    constexpr double AU_M = ac::AU * 1000.0;
+    cart.gravitational_parameter = ac::GMS * (AU_M * AU_M * AU_M) / (86400.0 * 86400.0); // AU³/day² -> m³/s²
     propagation::KeplerianElements kep = propagation::cartesian_to_keplerian(cart);
     return fromAstDynKeplerian(kep, name);
 }
@@ -512,42 +535,27 @@ OrbitFitResult AstDynOrbitFitter::fit(const AstDySElements& initial_elements,
         out.n_outliers = 0;
         out.rms_total_arcsec = 0;
         
-        if (res.success && res.num_observations > 0) {
+        if (res.success && res.num_observations > 0 && res.fitted_state.has_value()) {
+            const auto& fs = *res.fitted_state;
             out.n_observations = res.num_observations;
             out.n_outliers = res.num_outliers;
             out.n_used = out.n_observations - out.n_outliers;
-            out.rms_ra_arcsec = res.rms_ra;
-            out.rms_dec_arcsec = res.rms_dec;
-            out.rms_total_arcsec = std::sqrt(res.rms_ra*res.rms_ra + res.rms_dec*res.rms_dec);
+            out.rms_ra_arcsec = res.rms_ra.value / 1000.0;   // mas -> arcsec
+            out.rms_dec_arcsec = res.rms_dec.value / 1000.0;
+            out.rms_total_arcsec = std::sqrt(out.rms_ra_arcsec*out.rms_ra_arcsec + out.rms_dec_arcsec*out.rms_dec_arcsec);
             out.fitted_elements = initial_elements;
-            
-            // Aggiorna elementi con quelli fittati
-            out.fitted_elements.a = res.fitted_orbit.semi_major_axis;
-            out.fitted_elements.e = res.fitted_orbit.eccentricity;
-            out.fitted_elements.i = res.fitted_orbit.inclination * ac::RAD_TO_DEG;
-            out.fitted_elements.Omega = res.fitted_orbit.longitude_ascending_node * ac::RAD_TO_DEG;
-            out.fitted_elements.omega = res.fitted_orbit.argument_perihelion * ac::RAD_TO_DEG;
-            out.fitted_elements.M = res.fitted_orbit.mean_anomaly * ac::RAD_TO_DEG;
-            out.fitted_elements.epoch_mjd = res.fitted_orbit.epoch_mjd_tdb;
-            
-            // CRITICAL FIX: The fitter always returns Equatorial ICRF elements
+
+            out.fitted_elements.a = fs.a();
+            out.fitted_elements.e = fs.e();
+            out.fitted_elements.i = fs.i() * ac::RAD_TO_DEG;
+            out.fitted_elements.Omega = fs.raan() * ac::RAD_TO_DEG;
+            out.fitted_elements.omega = fs.arg_peri() * ac::RAD_TO_DEG;
+            out.fitted_elements.M = fs.m_anomaly() * ac::RAD_TO_DEG;
+            out.fitted_elements.epoch_mjd = initial_elements.epoch_mjd;
+
             out.fitted_elements.frame = FrameType::EQUATORIAL_ICRF;
             out.fitted_elements.type = ElementType::OSCULATING;
-
-            // Estrarre covarianza se presente
-            if (res.fitted_orbit.covariance.has_value()) {
-                const auto& cov = *res.fitted_orbit.covariance;
-                out.fitted_elements.has_covariance = true;
-                out.fitted_elements.covariance.clear();
-                out.fitted_elements.covariance.reserve(21); // Triangolo superiore 6x6
-                for (int i = 0; i < 6; ++i) {
-                    for (int j = i; j < 6; ++j) {
-                        out.fitted_elements.covariance.push_back(cov(i, j));
-                    }
-                }
-            } else {
-                out.fitted_elements.has_covariance = false;
-            }
+            out.fitted_elements.has_covariance = false;
         } else {
             out.n_used = 0;
             out.n_observations = 0;

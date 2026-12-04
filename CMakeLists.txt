@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.15)
 project(IOccultCalc VERSION 1.0.0 LANGUAGES CXX Fortran)
 
-set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS ON)
 
@@ -45,6 +45,7 @@ find_path(CSPICE_INCLUDE_DIR cspice/SpiceUsr.h PATHS ${LOCAL_INSTALL_DIR}/includ
 find_package(Boost REQUIRED COMPONENTS filesystem program_options date_time)
 set(ASTDYN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(ASTDYN_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(ASTDYN_BUILD_PYTHON OFF CACHE BOOL "" FORCE)
 add_subdirectory(external/ITALOccultLibrary/astdyn EXCLUDE_FROM_ALL)
 set(ASTDYN_LIB astdyn)
 set(ASTDYN_INCLUDE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/external/ITALOccultLibrary/astdyn/include)
@@ -66,10 +67,16 @@ find_path(STARMAP_INCLUDE_DIR starmap/StarMap.h PATHS ${LOCAL_INSTALL_DIR}/inclu
 # add_subdirectory(external/IOC_StarMap EXCLUDE_FROM_ALL)
 
 # 6. IOC_Earth
-# Use internal IOC_Earth from submodule
+# Use internal IOC_Earth from submodule (stub when Mapnik not found)
 add_subdirectory(external/IOC_Earth EXCLUDE_FROM_ALL)
 set(IOC_EARTH_LIB ioc_earth)
 set(IOC_EARTH_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/external/IOC_Earth/include")
+# Mapnik: only full IOC_Earth (with OccultationRenderer) is not INTERFACE
+get_target_property(IOC_EARTH_TYPE ioc_earth TYPE)
+set(IOC_EARTH_HAS_MAPNIK FALSE)
+if(NOT IOC_EARTH_TYPE STREQUAL "INTERFACE_LIBRARY")
+  set(IOC_EARTH_HAS_MAPNIK TRUE CACHE INTERNAL "IOC_Earth built with Mapnik")
+endif()
 
 # -----------------------------------------------------
 
@@ -96,9 +103,12 @@ set(SOURCES
     #src/chebyshev_occultation_manager.cpp
     src/phase1_candidate_screening.cpp
     src/phase2_occultation_geometry.cpp
+    src/phase2_astdyn_adapter.cpp
     src/occultation_engine.cpp
     external/ITALOccultLibrary/italoccultlibrary/src/eq1_parser.cpp
-    external/ITALOccultLibrary/italoccultlibrary/src/astdyn_wrapper.cpp
+    # astdyn_wrapper.cpp disabled: depends on HighPrecisionPropagator/STMPropagator removed in AstDyn main
+    # external/ITALOccultLibrary/italoccultlibrary/src/astdyn_wrapper.cpp
+    src/astdyn_wrapper_stub.cpp
     external/ITALOccultLibrary/italoccultlibrary/src/orbital_conversions.cpp
     external/ITALOccultLibrary/italoccultlibrary/src/chebyshev_approximation.cpp
     external/ITALOccultLibrary/italoccultlibrary/src/chebyshev_rkf78_propagation.cpp
@@ -145,6 +155,7 @@ set(SOURCES
     src/orbit_fitter.cpp
     src/math_utils.cpp
     src/occultation_analyzer.cpp
+    src/occultation_map_utility.cpp
 )
 
 # Fortran wrapper for OrbFit
@@ -283,8 +294,9 @@ endif()
 
 # Create library
 add_library(ioccultcalc STATIC ${SOURCES} ${HEADERS})
-target_include_directories(ioccultcalc BEFORE PUBLIC 
+target_include_directories(ioccultcalc BEFORE PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/include
+    ${CMAKE_CURRENT_SOURCE_DIR}/astdyn_stub
     ${CMAKE_CURRENT_SOURCE_DIR}/external/ITALOccultLibrary/italoccultlibrary/include
     ${CMAKE_CURRENT_SOURCE_DIR}/external/IOC_GaiaLib/include
     ${STARMAP_INCLUDE_DIR}
@@ -297,7 +309,8 @@ target_include_directories(ioccultcalc BEFORE PUBLIC
 # Prioritize local AstDyn headers for Phase 1/2 and Interface to use the new high-precision API
 set_source_files_properties(
     src/phase1_candidate_screening.cpp 
-    src/phase2_occultation_geometry.cpp 
+    src/phase2_occultation_geometry.cpp
+    src/phase2_astdyn_adapter.cpp 
     src/astdyn_interface.cpp 
     src/gauss_asteroid_position.cpp 
     PROPERTIES 

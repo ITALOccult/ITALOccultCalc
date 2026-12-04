@@ -10,6 +10,8 @@
 #include <cstring>
 #include <vector>
 #include <cstdint>
+#include <algorithm>
+#include <functional>
 
 // Base64 decoding table
 static const unsigned char base64_decode_table[256] = {

@@ -32,7 +32,7 @@ int main() {
     auto final_kep = wrapper.getKeplerianElements();
     
     std::cout << "\n--- Elementi Finali (Equatorial ICRF) ---" << std::endl;
-    std::cout << "MJD:   " << std::fixed << std::setprecision(5) << final_kep.epoch_mjd_tdb << std::endl;
+    std::cout << "MJD:   " << std::fixed << std::setprecision(5) << final_kep.epoch.mjd() << std::endl;
     std::cout << "a:     " << final_kep.semi_major_axis << " AU" << std::endl;
     std::cout << "e:     " << final_kep.eccentricity << std::endl;
     std::cout << "i:     " << final_kep.inclination * 180.0 / M_PI << " deg (Target: ~27.08)" << std::endl;

@@ -5,9 +5,11 @@
 
 #include "phase2_occultation_geometry.h"
 #include "topocentric.h"
-#include "astdyn_wrapper.h"
+#include "ioccultcalc/phase2_astdyn_adapter.h"
+#include "ioccultcalc/geocentric_state_provider.h"
+#include <astdyn/api/OrbitFitAPI.hpp>
+#include <astdyn/propagation/OrbitalElements.hpp>
 #include <astdyn/core/Constants.hpp>
-#include <astdyn/time/TimeScale.hpp>
 // Forward declare OccultationAnalyzer to avoid ShadowPoint redefinition conflict
 namespace ioccultcalc { class OccultationAnalyzer; }
 #include <cmath>
@@ -23,6 +25,7 @@ namespace ioccultcalc { class OccultationAnalyzer; }
 #include "ioccultcalc/astdyn_interface.h"
 #include "ioccultcalc/orbital_elements.h"
 #include "ioccultcalc/asteroid_sqlite_db.h"
+#include "ioccultcalc/jpl_horizons_client.h"
 
 // Include OccultationAnalyzer implementation after Phase2 structures
 #include "ioccultcalc/occultation_analyzer.h"
@@ -30,7 +33,6 @@ namespace ioccultcalc { class OccultationAnalyzer; }
 namespace ioccultcalc {
 
 namespace ac = astdyn::constants;
-namespace at = astdyn::time;
 
 // Distanza angolare tra due punti (RA/Dec in gradi)
 double angularDistanceDeg(double ra1, double dec1, double ra2, double dec2) {
@@ -46,19 +48,21 @@ double angularDistanceDeg(double ra1, double dec1, double ra2, double dec2) {
 
 class Phase2OccultationGeometry::Impl {
 public:
-    std::shared_ptr<AstDynWrapper> astdyn;
+    std::shared_ptr<Phase2AstDynAdapter> provider;
+    std::string object_name;
+    double H_ = 0, G_ = 0.15, diameter_km_ = 0;
+    double last_a_ = 0, last_e_ = 0, last_i_ = 0, last_Omega_ = 0, last_omega_ = 0, last_M_ = 0, last_epoch_mjd_ = 0;
 
     Impl() {
         std::cout << "[Phase2OccultationGeometry] Constructor started." << std::endl;
-        astdyn = std::make_shared<AstDynWrapper>(PropagationSettings::highAccuracy());
+        provider = std::make_shared<Phase2AstDynAdapter>();
         std::cout << "[Phase2OccultationGeometry] Constructor finished." << std::endl;
     }
 
     void refineOrbit(const Phase2Config& config) {
         if (!config.refine_orbit) return;
-
-        std::string designation = astdyn->getObjectName();
-        if (designation.empty()) return;
+        if (object_name.empty()) return;
+        std::string designation = object_name;
 
         std::cout << "[PHASE2] Refining orbit for asteroid " << designation 
                   << " using last " << config.last_n_obs << " observations..." << std::endl;
@@ -73,14 +77,14 @@ public:
             }
 
             std::cout << "[PHASE2] Retrieved " << obsSet.observations.size() << " observations. "
-                      << "Time range: MJD " << at::jd_to_mjd(obsSet.observations.front().epoch.jd)
-                      << " to " << at::jd_to_mjd(obsSet.observations.back().epoch.jd) << std::endl;
+                      << "Time range: MJD " << (obsSet.observations.front().epoch.jd - 2400000.5)
+                      << " to " << (obsSet.observations.back().epoch.jd - 2400000.5) << std::endl;
 
             std::vector<RWOObservation> rwoList;
             for (const auto& obs : obsSet.observations) {
                 RWOObservation rwo;
                 rwo.designation = designation;
-                rwo.mjd_utc = at::jd_to_mjd(obs.epoch.jd);
+                rwo.mjd_utc = obs.epoch.jd - 2400000.5;
                 rwo.ra_deg = obs.obs.ra * ac::RAD_TO_DEG;
                 rwo.dec_deg = obs.obs.dec * ac::RAD_TO_DEG;
                 rwo.ra_sigma_arcsec = 0.5; // Default if not available
@@ -89,29 +93,17 @@ public:
                 rwoList.push_back(rwo);
             }
 
-            // Get current elements from AstDynWrapper
-            // We need to bridge AstDynWrapper elements to AstDySElements
-            // This is a bit tricky as AstDynWrapper doesn't expose raw elements easily
-            // For now, assume loadAsteroidFromEQ1 was called and we have them.
-            // Actually, we can use astdyn_utils::toAstDySElements if we had KeplerianElements
-            
-            // For now, let's assume we use the initial elements loaded
-            // In a real implementation we'd need a way to get 'em back.
-            // Let's use a simplified approach: we trust the EQ1 file was loaded.
-            
-            // Perform bridge
-            auto aelem = astdyn->getKeplerianElements();
             AstDySElements initial;
-            initial.name = aelem.object_name;
-            initial.a = aelem.semi_major_axis;
-            initial.e = aelem.eccentricity;
-            initial.i = aelem.inclination * ac::RAD_TO_DEG;
-            initial.Omega = aelem.longitude_asc_node * ac::RAD_TO_DEG;
-            initial.omega = aelem.argument_perihelion * ac::RAD_TO_DEG;
-            initial.M = aelem.mean_anomaly * ac::RAD_TO_DEG;
-            initial.epoch_mjd = aelem.epoch_mjd_tdb;
-            initial.H = aelem.magnitude;
-            initial.G = aelem.mag_slope;
+            initial.name = designation;
+            initial.a = last_a_;
+            initial.e = last_e_;
+            initial.i = last_i_ * ac::RAD_TO_DEG;
+            initial.Omega = last_Omega_ * ac::RAD_TO_DEG;
+            initial.omega = last_omega_ * ac::RAD_TO_DEG;
+            initial.M = last_M_ * ac::RAD_TO_DEG;
+            initial.epoch_mjd = last_epoch_mjd_;
+            initial.H = H_;
+            initial.G = G_;
 
             AstDynOrbitFitter fitter;
             fitter.setConvergenceTolerance(1e-10); // Better balance for 50 observations
@@ -124,33 +116,13 @@ public:
                       << " arcsec (" << fitRes.n_used << " obs used)" << std::endl;
             
             if (fitRes.n_used > 0) {
-                // Estrare covarianza se presente
-                std::optional<Eigen::Matrix<double, 6, 6>> cov_opt;
-                if (fitRes.fitted_elements.has_covariance && fitRes.fitted_elements.covariance.size() == 21) {
-                    Eigen::Matrix<double, 6, 6> cov = Eigen::Matrix<double, 6, 6>::Zero();
-                    int idx = 0;
-                    for (int i = 0; i < 6; ++i) {
-                        for (int j = i; j < 6; ++j) {
-                            cov(i, j) = fitRes.fitted_elements.covariance[idx++];
-                            cov(j, i) = cov(i, j);
-                        }
-                    }
-                    cov_opt = cov;
-                }
-
-                // Update wrapper
-                astdyn->setKeplerianElements(
-                    fitRes.fitted_elements.a, fitRes.fitted_elements.e, 
-                    fitRes.fitted_elements.i * ac::DEG_TO_RAD,
-                    fitRes.fitted_elements.Omega * ac::DEG_TO_RAD,
-                    fitRes.fitted_elements.omega * ac::DEG_TO_RAD,
-                    fitRes.fitted_elements.M * ac::DEG_TO_RAD,
-                    fitRes.fitted_elements.epoch_mjd,
-                    designation,
-                    astdyn::propagation::HighPrecisionPropagator::InputFrame::EQUATORIAL,
-                    fitRes.fitted_elements.H, fitRes.fitted_elements.G, 0.0,
-                    cov_opt
-                );
+                const auto& fe = fitRes.fitted_elements;
+                provider->setOrbit(fe.a, fe.e, fe.i * ac::DEG_TO_RAD, fe.Omega * ac::DEG_TO_RAD,
+                                   fe.omega * ac::DEG_TO_RAD, fe.M * ac::DEG_TO_RAD, fe.epoch_mjd);
+                last_a_ = fe.a; last_e_ = fe.e; last_i_ = fe.i * ac::DEG_TO_RAD;
+                last_Omega_ = fe.Omega * ac::DEG_TO_RAD; last_omega_ = fe.omega * ac::DEG_TO_RAD;
+                last_M_ = fe.M * ac::DEG_TO_RAD; last_epoch_mjd_ = fe.epoch_mjd;
+                H_ = fe.H; G_ = fe.G;
             } else {
                 std::cerr << "[PHASE2] WARNING: Orbit fit did not use any observations. Keeping initial orbit." << std::endl;
             }
@@ -161,20 +133,21 @@ public:
     }
 
     void fetchHorizons(const std::vector<CandidateStar>& candidates, const Phase2Config& config) {
-        if (!config.use_horizons || candidates.empty()) return;
-
-        std::string designation = astdyn->getObjectName();
-        if (designation.empty()) return;
-
-        // Usa l'epoca del primo candidato come riferimento per gli elementi osculanti
+        if (!config.use_horizons || candidates.empty() || object_name.empty()) return;
         double target_mjd = candidates[0].closest_approach_mjd;
-        std::cout << "[PHASE2] Fetching osculating elements from JPL Horizons for " << designation 
+        double jd = target_mjd + 2400000.5;
+        std::cout << "[PHASE2] Fetching osculating elements from JPL Horizons for " << object_name
                   << " at MJD " << std::fixed << std::setprecision(5) << target_mjd << "..." << std::endl;
-
-        if (astdyn->loadFromHorizons(designation, target_mjd)) {
+        try {
+            JPLHorizonsClient horizons;
+            OrbitalElements oe = horizons.getOsculatingElements(object_name, JulianDate(jd));
+            provider->setOrbit(oe.a, oe.e, oe.i, oe.Omega, oe.omega, oe.M, oe.epoch.jd - 2400000.5);
+            last_a_ = oe.a; last_e_ = oe.e; last_i_ = oe.i; last_Omega_ = oe.Omega;
+            last_omega_ = oe.omega; last_M_ = oe.M; last_epoch_mjd_ = oe.epoch.jd - 2400000.5;
+            H_ = oe.H; G_ = oe.G;
             std::cout << "[PHASE2] Successfully initialized orbit from JPL Horizons." << std::endl;
-        } else {
-            std::cerr << "[PHASE2] WARNING: Failed to fetch JPL Horizons elements. Using existing orbit." << std::endl;
+        } catch (const std::exception& e) {
+            std::cerr << "[PHASE2] WARNING: Failed to fetch JPL Horizons: " << e.what() << std::endl;
         }
     }
 
@@ -206,8 +179,7 @@ public:
         double t_end = t_ref + (config.search_window_sec / 86400.0);
         
         auto computeDist = [&](double mjd) {
-            // AstDynWrapper fornisce RA/Dec ICRF (Topocentrico/Geocentrico)
-            auto state = astdyn->getApparentStateGeocentric(mjd);
+            auto state = provider->getApparentStateGeocentric(mjd);
             return angularDistanceDeg(state.ra_deg, state.dec_deg, star.ra_deg, star.dec_deg);
         };
 
@@ -222,7 +194,7 @@ public:
                       << " Min Dist: " << std::fixed << std::setprecision(2) << min_dist_mas << " mas" << std::endl;
         } else {
              // Debug for large distance
-             auto st = astdyn->getApparentStateGeocentric(t_ca);
+             auto st = provider->getApparentStateGeocentric(t_ca);
              std::cout << "[PHASE2-DEBUG] Star ID: " << star.source_id 
                        << "\n   Star:     RA=" << star.ra_deg << " Dec=" << star.dec_deg
                        << "\n   Asteroid: RA=" << st.ra_deg << " Dec=" << st.dec_deg
@@ -235,8 +207,7 @@ public:
         event.star_id = star.source_id;
         event.mjd_tdb = t_ca;
         
-        // Final state for report
-        auto final_state = astdyn->getApparentStateGeocentric(t_ca);
+        auto final_state = provider->getApparentStateGeocentric(t_ca);
         event.star_ra_deg = star.ra_deg;
         event.star_dec_deg = star.dec_deg;
         event.asteroid_ra_deg = final_state.ra_deg;
@@ -273,15 +244,10 @@ public:
         // Use OccultationAnalyzer for Besselian shadow path
         std::cout << "[PHASE2] Using Besselian elements for shadow path calculation" << std::endl;
         
-        // 1. Get asteroid parameters
-        auto kep = astdyn->getKeplerianElements();
-        double H = kep.magnitude;
-        double G = kep.mag_slope;
-        double diameter_km = kep.diameter;
-        
+        double diameter_km = diameter_km_;
         if (diameter_km <= 0) {
-            double albedo = (std::abs(G - 0.15) < 0.001) ? 0.15 : std::pow(10.0, -(1.139 * G + 0.52));
-            diameter_km = (1329.0 / std::sqrt(albedo)) * std::pow(10.0, -0.2 * H);
+            double albedo = (std::abs(G_ - 0.15) < 0.001) ? 0.15 : std::pow(10.0, -(1.139 * G_ + 0.52));
+            diameter_km = (1329.0 / std::sqrt(albedo)) * std::pow(10.0, -0.2 * H_);
         }
         
         // 2. Create OccultationAnalyzer
@@ -298,14 +264,13 @@ public:
         double search_window = 0.1;  // ±0.1 days around CA
         auto params = analyzer.analyzeOccultation(
             star.ra_deg, star.dec_deg, star.phot_g_mean_mag, star.source_id,
-            astdyn,
+            std::static_pointer_cast<IGeocentricStateProvider>(provider),
             event.t_ca_mjd - search_window,
             event.t_ca_mjd + search_window,
-            H, diameter_km
+            H_, diameter_km
         );
         
-        // 4. Calculate shadow path using Besselian elements
-        auto shadow_result = analyzer.calculateShadowPath(params, astdyn);
+        auto shadow_result = analyzer.calculateShadowPath(params, std::static_pointer_cast<IGeocentricStateProvider>(provider));
         
         if (shadow_result.shadow_computed && !shadow_result.shadow_path.empty()) {
             std::cout << "[PHASE2] ✅ Shadow path computed: " << shadow_result.shadow_path.size() 
@@ -389,16 +354,12 @@ public:
 Phase2OccultationGeometry::Phase2OccultationGeometry() : pimpl_(std::make_unique<Impl>()) {}
 Phase2OccultationGeometry::~Phase2OccultationGeometry() = default;
 
-void Phase2OccultationGeometry::setAstDynWrapper(std::shared_ptr<AstDynWrapper> wrapper) {
-    std::cout << "[Phase2OccultationGeometry] setAstDynWrapper called with wrapper=" << wrapper.get() << std::endl;
-    pimpl_->astdyn = wrapper;
+void Phase2OccultationGeometry::setAstDynWrapper(std::shared_ptr<AstDynWrapper>) {
+    // Phase2 uses Phase2AstDynAdapter (AstDyn as first source). Legacy wrapper ignored.
 }
 
 void Phase2OccultationGeometry::setSPKReader(std::shared_ptr<ISPReader> reader) {
-    std::cout << "[Phase2OccultationGeometry] setSPKReader called. Forwarding to wrapper=" << pimpl_->astdyn.get() << std::endl;
-    if (pimpl_->astdyn) {
-        pimpl_->astdyn->setSPKReader(reader);
-    }
+    (void)reader; // Ephemeris path is in the adapter.
 }
 
 bool Phase2OccultationGeometry::loadAsteroidFromJSON(int number, const std::string& path) {
@@ -421,16 +382,20 @@ bool Phase2OccultationGeometry::loadAsteroidFromJSON(int number, const std::stri
         if (!j.contains(s_num)) return false;
 
         auto data = j[s_num];
-        
         double epoch = data["epoch"];
-        if (epoch > at::mjd_to_jd(0)) epoch = at::jd_to_mjd(epoch);
-
-        pimpl_->astdyn->setKeplerianElements(
-            data["a"], data["e"], (double)data["i"] * ac::DEG_TO_RAD,
-            (double)data["om"] * ac::DEG_TO_RAD, (double)data["w"] * ac::DEG_TO_RAD, (double)data["ma"] * ac::DEG_TO_RAD,
-            epoch, s_num, astdyn::propagation::HighPrecisionPropagator::InputFrame::ECLIPTIC,
-            data.value("H", 0.0), data.value("G", 0.15), data.value("diameter", 0.0)
-        );
+        if (epoch > 2400000.5) epoch = epoch - 2400000.5; // JD -> MJD
+        double i_rad = (double)data["i"] * ac::DEG_TO_RAD;
+        double om_rad = (double)data["om"] * ac::DEG_TO_RAD;
+        double w_rad = (double)data["w"] * ac::DEG_TO_RAD;
+        double ma_rad = (double)data["ma"] * ac::DEG_TO_RAD;
+        pimpl_->provider->setOrbit(data["a"], data["e"], i_rad, om_rad, w_rad, ma_rad, epoch);
+        pimpl_->object_name = s_num;
+        pimpl_->H_ = data.value("H", 0.0);
+        pimpl_->G_ = data.value("G", 0.15);
+        pimpl_->diameter_km_ = data.value("diameter", 0.0);
+        pimpl_->last_a_ = data["a"]; pimpl_->last_e_ = data["e"];
+        pimpl_->last_i_ = i_rad; pimpl_->last_Omega_ = om_rad; pimpl_->last_omega_ = w_rad; pimpl_->last_M_ = ma_rad;
+        pimpl_->last_epoch_mjd_ = epoch;
         return true;
     } catch (const std::exception& e) {
         std::cerr << "Error loading asteroid from JSON: " << e.what() << "\n";
@@ -443,16 +408,14 @@ bool Phase2OccultationGeometry::loadAsteroidFromDB(int number) {
         AsteroidSqliteDatabase db;
         auto orbital = db.getOrbitalElements(number);
         if (orbital) {
-            // OrbitalElements da getOrbitalElements() sono in radianti (i, Omega, omega, M).
-            // setKeplerianElements si aspetta radianti per gli angoli.
-            pimpl_->astdyn->setKeplerianElements(
-                orbital->a, orbital->e, orbital->i,
-                orbital->Omega, orbital->omega, orbital->M,
-                at::jd_to_mjd(orbital->epoch.jd),
-                std::to_string(number),
-                astdyn::propagation::HighPrecisionPropagator::InputFrame::ECLIPTIC,
-                orbital->H, orbital->G, orbital->diameter
-            );
+            double mjd = orbital->epoch.jd - 2400000.5;
+            pimpl_->provider->setOrbit(orbital->a, orbital->e, orbital->i, orbital->Omega, orbital->omega, orbital->M, mjd);
+            pimpl_->object_name = std::to_string(number);
+            pimpl_->H_ = orbital->H; pimpl_->G_ = orbital->G; pimpl_->diameter_km_ = orbital->diameter;
+            pimpl_->last_a_ = orbital->a; pimpl_->last_e_ = orbital->e;
+            pimpl_->last_i_ = orbital->i; pimpl_->last_Omega_ = orbital->Omega;
+            pimpl_->last_omega_ = orbital->omega; pimpl_->last_M_ = orbital->M;
+            pimpl_->last_epoch_mjd_ = mjd;
             return true;
         }
     } catch (const std::exception& e) {
@@ -463,15 +426,32 @@ bool Phase2OccultationGeometry::loadAsteroidFromDB(int number) {
 }
 
 bool Phase2OccultationGeometry::loadAsteroidFromEQ1(int asteroid_number, const std::string& eq1_path) {
-    if (!pimpl_->astdyn->loadFromEQ1File(eq1_path)) {
-        std::cerr << "Phase2: Failed to load asteroid from EQ1: " << eq1_path << "\n";
+    (void)asteroid_number;
+    try {
+        auto equ = astdyn::api::OrbitFitAPI::parse_eq1(eq1_path);
+        auto kep = astdyn::propagation::equinoctial_to_keplerian(equ);
+        double mjd = kep.epoch.mjd();
+        pimpl_->provider->setOrbit(kep.semi_major_axis, kep.eccentricity, kep.inclination, kep.longitude_ascending_node,
+                                  kep.argument_perihelion, kep.mean_anomaly, mjd);
+        pimpl_->last_a_ = kep.semi_major_axis; pimpl_->last_e_ = kep.eccentricity;
+        pimpl_->last_i_ = kep.inclination; pimpl_->last_Omega_ = kep.longitude_ascending_node;
+        pimpl_->last_omega_ = kep.argument_perihelion; pimpl_->last_M_ = kep.mean_anomaly;
+        pimpl_->last_epoch_mjd_ = mjd;
+        return true;
+    } catch (const std::exception& e) {
+        std::cerr << "Phase2: Failed to load from EQ1 " << eq1_path << ": " << e.what() << "\n";
         return false;
     }
-    return true;
 }
 
 bool Phase2OccultationGeometry::setAsteroidElements(const AstDynEquinoctialElements& elements) {
-    pimpl_->astdyn->setAsteroidElements(elements);
+    auto kep = elements.toOsculatingKeplerian();
+    double mjd = kep.epoch.jd - 2400000.5;
+    pimpl_->provider->setOrbit(kep.a, kep.e, kep.i, kep.Omega, kep.omega, kep.M, mjd);
+    pimpl_->H_ = kep.H; pimpl_->G_ = kep.G; pimpl_->diameter_km_ = kep.diameter;
+    pimpl_->last_a_ = kep.a; pimpl_->last_e_ = kep.e; pimpl_->last_i_ = kep.i;
+    pimpl_->last_Omega_ = kep.Omega; pimpl_->last_omega_ = kep.omega; pimpl_->last_M_ = kep.M;
+    pimpl_->last_epoch_mjd_ = mjd;
     return true;
 }
 
@@ -480,7 +460,7 @@ std::vector<Phase2OccultationEvent> Phase2OccultationGeometry::calculatePreciseG
     const Phase2Config& config) {
     
     std::vector<Phase2OccultationEvent> events;
-    std::cout << "[PHASE2] calculatePreciseGeometry using AstDynWrapper:" << pimpl_->astdyn.get() << std::endl;
+    std::cout << "[PHASE2] calculatePreciseGeometry using AstDyn adapter." << std::endl;
     if (config.refine_orbit) {
         pimpl_->refineOrbit(config);
     }

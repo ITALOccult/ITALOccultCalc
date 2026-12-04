@@ -31,9 +31,11 @@ target_link_libraries(build_allnum_database PRIVATE ioccultcalc)
 add_executable(test_covariance_loading test_covariance_loading.cpp)
 target_link_libraries(test_covariance_loading PRIVATE ioccultcalc astdyn)
 
-# Map generator utility
-add_executable(map_generator map_generator.cpp)
-target_link_libraries(map_generator PRIVATE ioccultcalc)
+# Map generator utility (requires IOC_Earth with Mapnik; skipped when Mapnik not found)
+if(IOC_EARTH_HAS_MAPNIK)
+  add_executable(map_generator map_generator.cpp)
+  target_link_libraries(map_generator PRIVATE ioccultcalc ioc_earth)
+endif()
 
 # Verification tool for 782 Montefiore with JPL Horizons
 add_executable(verify_782_horizons verify_782_horizons.cpp)

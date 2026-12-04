@@ -1,0 +1,20 @@
+{
+    "object": {
+        "id": "138716",
+        "name": "138716"
+    },
+    "search": {
+        "start_mjd": 61101.0,
+        "end_mjd": 61103.0,
+        "mag_limit": 14.0,
+        "corridor_width": 5.0
+    },
+    "propagation": {
+        "use_horizons": false,
+        "refine_orbit": true
+    },
+    "output": {
+        "event_card_file": "occult_138716_2026mar03_a4.txt",
+        "ioccult_card_file": "occult_138716_2026mar03_ioccult.txt"
+    }
+}

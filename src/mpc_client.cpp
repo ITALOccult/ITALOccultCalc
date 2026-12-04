@@ -6,7 +6,7 @@
 #include <fstream>
 #include <iomanip>
 #include <regex>
-#include "astdyn/io/parsers/AstDysRWOParser.hpp"
+#include "astdyn/observations/RWOReader.hpp"
 
 namespace ioccultcalc {
 
@@ -242,29 +242,27 @@ ObservationSet MPCClient::loadFromFile(const std::string& filename) {
 
 ObservationSet MPCClient::loadFromRWOFile(const std::string& filename) {
     try {
-        astdyn::io::parsers::AstDysRWOParser parser;
-        auto astdynObs = parser.parse(filename);
+        auto astdynObs = astdyn::observations::RWOReader::readFile(filename);
         
         ObservationSet obsSet;
         if (astdynObs.empty()) return obsSet;
         
         int skipped_count = 0;
         for (const auto& ao : astdynObs) {
-            // Filtro temporale per SPK range (min 1990 per sicurezza DE441 part 2)
-            // MJD 47892 = 1990-01-01
-            if (ao.mjd_utc < 47892.0) {
+            double mjd_utc = ao.time.mjd();
+            if (mjd_utc < 47892.0) {
                 skipped_count++;
-                continue; 
+                continue;
             }
             
             AstrometricObservation obs;
-            obs.epoch = JulianDate::fromMJD(ao.mjd_utc);
-            obs.obs.ra = ao.ra;
-            obs.obs.dec = ao.dec;
-            obs.magnitude = ao.mag;
-            obs.observatoryCode = ao.obs_code;
-            obs.raError = ao.sigma_ra;
-            obs.decError = ao.sigma_dec;
+            obs.epoch = JulianDate::fromMJD(mjd_utc);
+            obs.obs.ra = ao.ra.to_deg();
+            obs.obs.dec = ao.dec.to_deg();
+            obs.magnitude = ao.magnitude.value_or(0.0);
+            obs.observatoryCode = ao.observatory_code;
+            obs.raError = ao.sigma_ra.to_arcsec();
+            obs.decError = ao.sigma_dec.to_arcsec();
             
             // Carica info osservatorio
             Observatory observatory = Observatory::fromMPCCode(obs.observatoryCode);

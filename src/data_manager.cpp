@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <pwd.h>
 #include <ctime>
+#include <functional>
 #include <iostream>
 #include <sstream>
 #include <iomanip>
