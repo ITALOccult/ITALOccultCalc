@@ -1,6 +1,6 @@
-# ITALOccultCalc
+# ITALOccultCalc — ARCHIVIATO
 
-> ⚠️ **Versione storica / superseded.**
+> 🗄️ **Questo repository è ARCHIVIATO e non viene più mantenuto.**
 >
 > Il motore e il tool aggiornati (settembre–ottobre 2026) vivono in
 > **[ITALOccult/AstDyn](https://github.com/ITALOccult/AstDyn)** (tag **`v1.2.0`**):
